@@ -3,6 +3,7 @@
 #include <tlhelp32.h>
 #elif unix
 #include <X11/Xlib.h>
+#include <X11/keysym.h>
 #include <cstring>
 #endif
 
@@ -91,6 +92,26 @@ Window window_from_name_search(Window current, char const *needle) {
     return retval;
 }
 
+// The mod binds Pause to main_menu_exec. Target the game directly so
+// opening the menu never sends keystrokes to the user's focused application.
+bool sendMenuKey(Window game) {
+    if (!game) return false;
+    XEvent event{};
+    auto& key = event.xkey;
+    key.display = display;
+    key.window = game;
+    key.root = DefaultRootWindow(display);
+    key.same_screen = True;
+    key.keycode = XKeysymToKeycode(display, XK_Pause);
+    if (!key.keycode) return false;
+    key.type = KeyPress;
+    if (!XSendEvent(display, game, False, KeyPressMask, &event)) return false;
+    key.type = KeyRelease;
+    if (!XSendEvent(display, game, False, KeyReleaseMask, &event)) return false;
+    XSync(display, False);
+    return true;
+}
+
 // frontend function: open display connection, start searching from the root window.
 Window window_from_name(char const *name) {
     Window w = window_from_name_search(XDefaultRootWindow(display), name);
@@ -106,6 +127,7 @@ int main(int argc, char * argv[]){
     HWND launcherWindow = FindWindowA("Engine", "Half-Life: Alyx NoVR Launcher");
 #elif unix
     display = XOpenDisplay(NULL);
+    if (!display) return 1;
     Window gameWindow = 0;
     Window menuWindow = window_from_name("Game Menu");
     Window launcherWindow = window_from_name("Half-Life: Alyx NoVR Launcher");
@@ -122,7 +144,7 @@ int main(int argc, char * argv[]){
             SendMessage(gameWindow, WM_KEYDOWN, VK_PAUSE, 0);
             SendMessage(gameWindow, WM_KEYUP, VK_PAUSE, 0);
 #elif unix
-            // TODO: send xlib pause key input
+            return sendMenuKey(gameWindow) ? 0 : 1;
 #endif
         } else if (arg1 == "focusgame") {
 #ifdef _WIN32
