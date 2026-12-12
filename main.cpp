@@ -1,5 +1,5 @@
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #include <tlhelp32.h>
 #elif unix
 #include <X11/Xlib.h>
@@ -10,6 +10,11 @@
 #include <time.h>
 #include <thread>
 #include <filesystem>
+#include <chrono>
+#include <string>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #ifdef _WIN32
 HWND GetWindowFromProcessID(DWORD processID) {
@@ -98,7 +103,50 @@ Window window_from_name(char const *name) {
 }
 #endif
 
+// Update before accessing X11 so a missing display cannot break replacement.
+static int applyUpdate() {
+#ifdef _WIN32
+    const std::string app = "HLA-NoVR-Launcher.exe";
+#else
+    const std::string app = "HLA-NoVR-Launcher-Linux";
+#endif
+    const auto staged = app + ".update";
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(staged, error)) ||
+        std::filesystem::file_size(staged, error) == 0 || error) return 1;
+#ifdef _WIN32
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (MoveFileExA(staged.c_str(), app.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            STARTUPINFOA si{};
+            PROCESS_INFORMATION pi{};
+            si.cb = sizeof(si);
+            if (!CreateProcessA((".\\" + app).c_str(), nullptr, nullptr, nullptr, FALSE,
+                                0, nullptr, nullptr, &si, &pi)) return 1;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+#else
+    std::filesystem::permissions(staged, std::filesystem::perms::owner_exec,
+                                 std::filesystem::perm_options::add, error);
+    if (error) return 1;
+    std::filesystem::rename(staged, app, error);
+    if (error) return 1;
+    execl(("./" + app).c_str(), app.c_str(), static_cast<char *>(nullptr));
+#endif
+    return 1;
+}
+
 int main(int argc, char * argv[]){
+    if (argc == 2 && std::string(argv[1]) == "update") {
+        std::error_code error;
+        auto helper = std::filesystem::canonical(argv[0], error);
+        if (error) return 1;
+        std::filesystem::current_path(helper.parent_path(), error);
+        return error ? 1 : applyUpdate();
+    }
     time_t start = time(0);
 #ifdef _WIN32
     HWND gameWindow = nullptr;
@@ -106,6 +154,7 @@ int main(int argc, char * argv[]){
     HWND launcherWindow = FindWindowA("Engine", "Half-Life: Alyx NoVR Launcher");
 #elif unix
     display = XOpenDisplay(NULL);
+    if (!display) return 1;
     Window gameWindow = 0;
     Window menuWindow = window_from_name("Game Menu");
     Window launcherWindow = window_from_name("Half-Life: Alyx NoVR Launcher");
@@ -136,29 +185,7 @@ int main(int argc, char * argv[]){
 #elif unix
             XRaiseWindow(display, launcherWindow);
 #endif
-        } else if (arg1 == "update") {
-            int error = -1;
-            while (error != 0) {
-#ifdef _WIN32
-                error = remove("HLA-NoVR-Launcher.exe");
-#elif unix
-                error = remove("HLA-NoVR-Launcher-Linux");
-#endif
-            }
-#ifdef _WIN32
-            std::filesystem::rename("HLA-NoVR-Launcher.exe.update", "HLA-NoVR-Launcher.exe");
 
-            STARTUPINFO si;
-            PROCESS_INFORMATION pi;
-            ZeroMemory(&si, sizeof(si));
-            si.cb = sizeof(si);
-            ZeroMemory(&pi, sizeof(pi));
-            CreateProcess(NULL, const_cast<LPSTR>("HLA-NoVR-Launcher.exe"), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
-#elif unix
-            std::filesystem::rename("HLA-NoVR-Launcher-Linux.update", "HLA-NoVR-Launcher-Linux");
-
-            std::system("./HLA-NoVR-Launcher-Linux");
-#endif
         }
     } else {
         /*
